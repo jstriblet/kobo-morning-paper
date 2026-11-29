@@ -17,6 +17,12 @@ DEFAULTS = {
     # The paper itself.
     "paper_title": "The Morning Paper",
     "paper_tagline": "All the Reads Worth Your Time",
+    # Language of the edition: "de" or "en". Sets the EPUB language (hyphenation on the
+    # reader), the dateline and all printed labels.
+    "language": "de",
+    # Tolino / any non-Kobo reader: put the date into the book title, so each day's
+    # download is its own book in the reader's library instead of a same-named copy.
+    "title_with_date": False,
     "book_title": "Read Later",          # the single Calibre book that is refreshed daily
     "book_author": "Articles",
     "max_age_days": 7,                    # drop articles older than this (pinned.txt bypasses)
@@ -27,6 +33,19 @@ DEFAULTS = {
     "serif_regular_font": "PT_Serif-Web-Regular.ttf",
     # Calibre / Calibre-Web (all optional: without them the build stops after writing the EPUB).
     "calibre_enabled": True,
+    # Optional: after each build, copy the EPUB into this folder (e.g. a web server's
+    # document root) as <publish_name>-YYYY-MM-DD.epub plus an index.html that links to
+    # it. Open that page in the Tolino's browser and tap the link. Empty = skip.
+    "publish_dir": "",
+    "publish_name": "Morgenzeitung",
+    "publish_keep_days": 7,               # delete published editions older than this
+    # RSS curation (scripts/rss-curate.py): a curation step without an LLM.
+    "rss_feeds": [],                      # feed URLs (RSS 2.0 or Atom)
+    "rss_max_articles": 10,               # URLs appended to queue.txt per run
+    "rss_per_feed": 3,                    # at most this many from one feed
+    "rss_max_age_hours": 24,              # skip feed items older than this
+    "rss_include_keywords": [],           # if set: only items whose title/summary match one
+    "rss_exclude_keywords": [],           # drop items whose title/summary match one
     "calibre_library": "/path/to/calibre/library",   # folder that holds metadata.db
     "calibre_docker_image": "lscr.io/linuxserver/calibre:latest",
     "calibre_web_container": "calibre-web",

@@ -6,6 +6,57 @@ Every morning a fresh EPUB of about 10 articles appears on your Kobo. You tap sy
 
 This repo is the code behind that pipeline. You run it on your own server. Nothing here calls a hosted service except the sites you read and, optionally, your own LLM.
 
+## Tolino und deutsche Nachrichten
+
+Ein Tolino kann kein Kobo Sync. Dafür gibt es einen eigenen Weg ganz ohne Calibre: Das Build-Skript legt jede Ausgabe in einen Ordner, den ein Webserver im Heimnetz ausliefert. Auf dem Tolino öffnest du die Seite im Browser und tippst auf die neueste Ausgabe. `config.example.json` ist schon dafür eingerichtet.
+
+Die wichtigsten Einstellungen:
+- `language`: `"de"` (Standard) oder `"en"`. Setzt die Sprache der EPUB (wichtig für die Silbentrennung auf dem Reader), das Datum und alle Beschriftungen.
+- `calibre_enabled: false`: kein Calibre, kein Docker nötig.
+- `publish_dir`: Ordner für `Morgenzeitung-JJJJ-MM-TT.epub` und eine `index.html`. Ausgaben, die älter als `publish_keep_days` sind, werden gelöscht.
+- `title_with_date: true`: Jede Ausgabe ist ein eigenes Buch in der Tolino-Bibliothek („Morgenzeitung 2026-11-29“).
+- `max_age_days: 1`: nur Artikel von heute und gestern, damit die Zeitung nicht von Tag zu Tag weiterwächst.
+- `rss_feeds` und die anderen `rss_*`-Einstellungen: Artikelauswahl ohne KI (siehe unten).
+
+### Einrichtung
+
+```
+git clone https://github.com/dennhemm/kobo-morning-paper.git
+cd kobo-morning-paper
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+cp config.example.json config.json        # publish_dir, rss_feeds usw. anpassen
+cp curate.example.sh curate.sh && chmod +x curate.sh
+```
+
+`curate.sh` ruft standardmäßig `scripts/rss-curate.py` auf. Das Skript nimmt die neuesten Artikel der letzten `rss_max_age_hours` Stunden aus den Feeds, abwechselnd aus jedem Feed (höchstens `rss_per_feed` pro Feed, insgesamt `rss_max_articles`), und hängt sie an `queue.txt` an. Schon gewählte Artikel merkt es sich in `rss_seen.txt`. Mit `rss_include_keywords` und `rss_exclude_keywords` filterst du nach Stichworten in Titel und Teaser.
+
+Erster Test von Hand:
+
+```
+.venv/bin/python scripts/rss-curate.py --dry-run   # zeigt nur, was gewählt würde
+./curate.sh                                        # schreibt in queue.txt
+.venv/bin/python scripts/kobo-digest-build.py      # baut die EPUB und legt sie in publish_dir
+```
+
+Danach die Zeilen aus `crontab.example` übernehmen. Die Zeile für `kobo-interests.py` kannst du weglassen, die RSS-Auswahl braucht sie nicht.
+
+### Webserver
+
+Jeder Webserver geht, der `publish_dir` ausliefert. Am einfachsten ein Ordner in einem vorhandenen nginx oder Caddy. Ohne Webserver reicht auch Python, z. B. als systemd-Dienst:
+
+```
+python3 -m http.server 8080 --directory /var/www/morgenzeitung
+```
+
+Auf dem Tolino: Browser öffnen, `http://<server-ip>:8080/` aufrufen, als Lesezeichen speichern. Jeden Morgen auf den obersten Eintrag tippen, der Tolino lädt die EPUB in die Bibliothek. Der Server muss dafür nur im Heimnetz erreichbar sein, nicht aus dem Internet.
+
+### Hinweise
+
+- Artikel hinter Bezahlschranken (SPIEGEL+, Z+, SZ Plus, F+) liefern nur den Anrisstext. Frei lesbare Quellen wie tagesschau.de, Deutschlandfunk, heise oder netzpolitik.org funktionieren am besten. Mit `rss_exclude_keywords` lassen sich z. B. Liveblogs aussortieren.
+- Die Feed-Adressen in `config.example.json` ändern sich gelegentlich. Wenn `rss-curate.py` „feed failed“ meldet, die aktuelle RSS-Adresse auf der Website der Zeitung nachschlagen.
+- Schriften: Die Frakturschrift für den Zeitungskopf (siehe „Fonts“ unten) passt gut zu einer deutschen Zeitung, ist aber optional.
+
 ## How it works
 
 1. **Interest model** (`scripts/kobo-interests.py`, 5:15 AM) reads up to five sources, read-only, and writes one file: `interests.json`.
@@ -79,6 +130,7 @@ This repo is the code behind that pipeline. You run it on your own server. Nothi
 
 - `scripts/kobo-interests.py`: the interest model.
 - `scripts/kobo-queue.py`: `kobo:` URL intake.
+- `scripts/rss-curate.py`: curation without an LLM, from RSS/Atom feeds.
 - `scripts/kobo-digest-build.py`: fetch, extract, build the EPUB, update Calibre.
 - `scripts/kepub_ensure.py`: KEPUB conversion.
 - `scripts/kobo_config.py`: shared config loader and defaults.

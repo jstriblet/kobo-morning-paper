@@ -50,6 +50,64 @@ BOOK_TITLE = CFG["book_title"]
 BOOK_AUTHOR = CFG["book_author"]
 PAPER_TITLE = CFG["paper_title"]
 PAPER_TAGLINE = CFG["paper_tagline"]
+LANG = CFG["language"] if CFG["language"] in ("de", "en") else "en"
+
+# Every label printed in the edition. Dates are formatted by hand (below) instead of
+# strftime, so the output does not depend on which locales the server has installed.
+STRINGS = {
+    "en": {
+        "read_later": "READ LATER", "vol": "VOL. I", "no": "No.",
+        "more_upper": "MORE IN THIS EDITION", "more": "More in this edition",
+        "continued": "Continued on page {}", "page": "page {}", "min": "{} min",
+        "source": "source", "refreshed": "refreshed daily",
+        "description": "Saved articles digest. Refreshed {}.",
+        "truncated": "[Truncated at ~{} min.]", "continue_at": "Continue reading at {}",
+        "days": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"],
+        "months": ["January", "February", "March", "April", "May", "June", "July",
+                   "August", "September", "October", "November", "December"],
+    },
+    "de": {
+        "read_later": "MORGENAUSGABE", "vol": "JG. I", "no": "Nr.",
+        "more_upper": "WEITERE ARTIKEL", "more": "Weitere Artikel in dieser Ausgabe",
+        "continued": "Weiter auf Seite {}", "page": "Seite {}", "min": "{} Min.",
+        "source": "Quelle", "refreshed": "täglich neu",
+        "description": "Tägliche Artikelauswahl. Erstellt am {}.",
+        "truncated": "[Gekürzt auf ca. {} Min.]", "continue_at": "Weiterlesen bei {}",
+        "days": ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"],
+        "months": ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli",
+                   "August", "September", "Oktober", "November", "Dezember"],
+    },
+}
+T = STRINGS[LANG]
+
+
+def long_date(d) -> str:
+    """Dateline: 'SONNTAG, 29. NOVEMBER 2026' / 'SUNDAY, NOVEMBER 29, 2026'."""
+    day, month = T["days"][d.weekday()], T["months"][d.month - 1]
+    if LANG == "de":
+        return f"{day}, {d.day}. {month} {d.year}".upper()
+    return f"{day}, {month} {d.day}, {d.year}".upper()
+
+
+def short_date(d) -> str:
+    """Article meta line: '29. Nov. 2026' / 'Nov 29, 2026'."""
+    m = T["months"][d.month - 1]
+    if LANG == "de":
+        return f"{d.day}. {m if len(m) <= 4 else m[:3] + '.'} {d.year}"
+    return f"{m[:3]} {d.day}, {d.year}"
+
+
+def edition_date():
+    """The edition's date: today, or KOBO_DATELINE_DATE=YYYY-MM-DD for a hand-built
+    "morning edition" prepared the night before."""
+    _ov = os.environ.get("KOBO_DATELINE_DATE")
+    return datetime.strptime(_ov, "%Y-%m-%d") if _ov else datetime.now()
+
+
+def book_title() -> str:
+    if not CFG["title_with_date"]:
+        return BOOK_TITLE
+    return f"{BOOK_TITLE} {edition_date():%Y-%m-%d}"
 
 WORDS_PER_MIN = 200   # reading-speed assumption for the "(N min)" estimate
 CAP_MINUTES = 0       # 0 = NO cap (full text always); >0 truncates to that many min
@@ -76,8 +134,8 @@ def _text_words(html: str) -> int:
 
 
 def _continue_link(url: str, domain: str) -> str:
-    return (f"<p style='margin-top:1em'><em>[Truncated at ~{CAP_MINUTES} min.] "
-            f"<a href='{url}'>Continue reading at {domain}</a></em></p>")
+    return (f"<p style='margin-top:1em'><em>{T['truncated'].format(CAP_MINUTES)} "
+            f"<a href='{url}'>{T['continue_at'].format(domain)}</a></em></p>")
 
 
 def truncate_html(html: str, cap_words: int, url: str, domain: str) -> str:
@@ -176,7 +234,7 @@ def extract_article(url: str) -> dict:
         with requests.get(url, timeout=30, headers={
             "User-Agent": ARTICLE_USER_AGENT,
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
-            "Accept-Language": "en-US,en;q=0.9",
+            "Accept-Language": "de-DE,de;q=0.9,en;q=0.8" if LANG == "de" else "en-US,en;q=0.9",
         }) as response:
             if response.status_code in (401, 403, 429):
                 raise ArticleFailure(f"blocked (HTTP {response.status_code})")
@@ -256,7 +314,7 @@ def _fmt_date(a: dict) -> str:
     if not m:
         return ""
     try:
-        return _d(int(m.group(1)), int(m.group(2)), int(m.group(3))).strftime("%b %-d, %Y")
+        return short_date(_d(int(m.group(1)), int(m.group(2)), int(m.group(3))))
     except Exception:
         return m.group(0)
 
@@ -434,15 +492,10 @@ def generate_cover(articles: list[dict]) -> "Path | None":
         # Dateline defaults to the local date the build runs (the 6 AM cron gets the
         # correct day automatically). KOBO_DATELINE_DATE=YYYY-MM-DD overrides it for
         # a hand-built "morning edition" prepared the night before.
-        _override = os.environ.get("KOBO_DATELINE_DATE")
-        _d = datetime.strptime(_override, "%Y-%m-%d") if _override else datetime.now()
-        try:
-            date = _d.strftime("%A, %B %-d, %Y").upper()
-        except ValueError:
-            date = _d.strftime("%A, %B %d, %Y").upper()
+        date = long_date(edition_date())
         edition = _next_edition()
-        d.text((M, y), f"VOL. I  ·  No. {edition}", font=small, fill=black)
-        d.text((W - M - d.textlength("READ LATER", font=small), y), "READ LATER", font=small, fill=black)
+        d.text((M, y), f"{T['vol']}  ·  {T['no']} {edition}", font=small, fill=black)
+        d.text((W - M - d.textlength(T["read_later"], font=small), y), T["read_later"], font=small, fill=black)
         d.text(((W - d.textlength(date, font=small)) / 2, y), date, font=small, fill=black)
         y += 30
         d.line([(M, y), (W - M, y)], fill=black, width=1)
@@ -473,7 +526,7 @@ def generate_cover(articles: list[dict]) -> "Path | None":
                 d.text((M, y), line, font=hl, fill=black)
                 y += hl.getbbox("Tg")[3] + 4
             mins = reading_minutes(_text_words(a["html"]))
-            d.text((M, y), f"{a['domain']}  ·  {mins} min", font=sub, fill=gray)
+            d.text((M, y), f"{a['domain']}  ·  {T['min'].format(mins)}", font=sub, fill=gray)
             y += 36
         img.save(str(COVER_OUT), "JPEG", quality=88)
         log(f"cover generated (edition {edition}, {len(articles)} headlines, image={'yes' if lead else 'no'})")
@@ -542,12 +595,7 @@ def build_front_page(book, articles: list[dict]):
                                     media_type="image/jpeg", content=buf.getvalue()))
         blocks.append((f"images/fp_{n}.jpg", href, pil))
 
-    _ov = os.environ.get("KOBO_DATELINE_DATE")
-    _dt = datetime.strptime(_ov, "%Y-%m-%d") if _ov else datetime.now()
-    try:
-        dateline = _dt.strftime("%A, %B %-d, %Y").upper()
-    except ValueError:
-        dateline = _dt.strftime("%A, %B %d, %Y").upper()
+    dateline = long_date(edition_date())
     try:
         edition = int(EDITION_FILE.read_text().strip())
     except Exception:
@@ -586,8 +634,8 @@ def build_front_page(book, articles: list[dict]):
     d.text(((W - d.textlength(PAPER_TAGLINE, font=tag)) / 2, y), PAPER_TAGLINE, font=tag, fill=GRAY); y += 50
     d.line([(M, y), (W - M, y)], fill=BLACK, width=1); y += 12
     small = _font(SERIF_R, 23)
-    d.text((M, y), f"VOL. I   No. {edition}", font=small, fill=BLACK)
-    d.text((W - M - d.textlength("READ LATER", font=small), y), "READ LATER", font=small, fill=BLACK)
+    d.text((M, y), f"{T['vol']}   {T['no']} {edition}", font=small, fill=BLACK)
+    d.text((W - M - d.textlength(T["read_later"], font=small), y), T["read_later"], font=small, fill=BLACK)
     d.text(((W - d.textlength(dateline, font=small)) / 2, y), dateline, font=small, fill=BLACK); y += 36
     d.line([(M, y), (W - M, y)], fill=BLACK, width=3); y += 20
     lead_i = idx[id(lead)] if lead else None
@@ -603,7 +651,7 @@ def build_front_page(book, articles: list[dict]):
             img.paste(im.convert("RGB"), (M, y)); y += photo_h + 12
         y = wrap_draw(d, _fp_summary(lead["html"], 3, 300), sum_f, M, y, CW, GRAY, 8, 3); y += 2
         _dl = _fmt_date(lead)
-        d.text((M, y), (f"{_dl}   \u00b7   " if _dl else "") + f"Continued on page {page_of[lead_i]}",
+        d.text((M, y), (f"{_dl}   \u00b7   " if _dl else "") + T["continued"].format(page_of[lead_i]),
                font=cont_f, fill=BLACK); y += lh(cont_f, 12)
     add(img, y, f"art_{lead_i}.xhtml" if lead else None)
 
@@ -623,7 +671,7 @@ def build_front_page(book, articles: list[dict]):
         ty = wrap_draw(d, a["title"], hl, text_x, y, text_w, BLACK, 4); ty += 4
         ty = wrap_draw(d, _fp_summary(a["html"], 2, 200), _font(SERIF_R, 24), text_x, ty, text_w, GRAY, 6, 3)
         yb = max(ty, y + thumb_h) + 6
-        _meta = "   ".join(x for x in [a['domain'], _fmt_date(a), f"{reading_minutes(_text_words(a['html']))} min", f"Continued on page {page_of[i]}"] if x)
+        _meta = "   ".join(x for x in [a['domain'], _fmt_date(a), T["min"].format(reading_minutes(_text_words(a['html']))), T["continued"].format(page_of[i])] if x)
         d.text((M, yb), _meta, font=_font(SERIF_R, 21), fill=GRAY); yb += lh(_font(SERIF_R, 21), 12)
         add(img, yb, f"art_{i}.xhtml")
 
@@ -631,7 +679,7 @@ def build_front_page(book, articles: list[dict]):
     if roundup:
         img, d = canvas(); y = 20
         d.line([(M, y), (W - M, y)], fill=BLACK, width=3); y += 12
-        d.text((M, y), "MORE IN THIS EDITION", font=_font(SERIF_B, 26), fill=BLACK); y += 44
+        d.text((M, y), T["more_upper"], font=_font(SERIF_B, 26), fill=BLACK); y += 44
         d.line([(M, y), (W - M, y)], fill=BLACK, width=1); y += 8
         add(img, y, None)
         for a in roundup:
@@ -639,7 +687,7 @@ def build_front_page(book, articles: list[dict]):
             img, d = canvas(); y = 14
             hl = _font(SERIF_B, 32)
             y = wrap_draw(d, a["title"], hl, M, y, CW, BLACK, 4); y += 2
-            _rmeta = "   ".join(x for x in [a['domain'], _fmt_date(a), f"{reading_minutes(_text_words(a['html']))} min", f"page {page_of[i]}"] if x)
+            _rmeta = "   ".join(x for x in [a['domain'], _fmt_date(a), T["min"].format(reading_minutes(_text_words(a['html']))), T["page"].format(page_of[i])] if x)
             d.text((M, y), _rmeta, font=_font(SERIF_R, 21), fill=GRAY); y += lh(_font(SERIF_R, 21), 12)
             d.line([(M, y), (W - M, y)], fill=BLACK, width=1); y += 8
             add(img, y, f"art_{i}.xhtml")
@@ -649,7 +697,7 @@ def build_front_page(book, articles: list[dict]):
         tagimg = f'<img src="{href}" style="width:100%;display:block"/>'
         parts.append(f'<a href="{artlink}">{tagimg}</a>' if artlink else tagimg)
     css = "body{margin:0;padding:0}img{width:100%;display:block;margin:0}a{display:block;text-decoration:none}"
-    fp = epub.EpubHtml(title=PAPER_TITLE, file_name="frontpage.xhtml", lang="en")
+    fp = epub.EpubHtml(title=PAPER_TITLE, file_name="frontpage.xhtml", lang=LANG)
     fp.content = f"<html><head><style>{css}</style></head><body>{''.join(parts)}</body></html>"
     book.add_item(fp)
 
@@ -668,11 +716,11 @@ def build_front_page(book, articles: list[dict]):
 def build_epub(articles: list[dict]) -> None:
     book = epub.EpubBook()
     book.set_identifier(f"read-later-{int(time.time())}")  # fresh id each build nudges Kobo Sync
-    book.set_title(BOOK_TITLE)
-    book.set_language("en")
+    book.set_title(book_title())
+    book.set_language(LANG)
     book.add_author(BOOK_AUTHOR)
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
-    book.add_metadata("DC", "description", f"Saved articles digest. Refreshed {stamp}.")
+    book.add_metadata("DC", "description", T["description"].format(stamp))
 
     cover = generate_cover(articles)
     if cover and cover.exists():
@@ -685,11 +733,11 @@ def build_epub(articles: list[dict]) -> None:
         if CAP_MINUTES and full_min > CAP_MINUTES:
             body_html = truncate_html(a["html"], CAP_MINUTES * WORDS_PER_MIN,
                                       a["url"], a["domain"])
-        disp_title = f"{a['title']} ({full_min} min)"
-        ch = epub.EpubHtml(title=disp_title, file_name=f"art_{i}.xhtml", lang="en")
+        disp_title = f"{a['title']} ({T['min'].format(full_min)})"
+        ch = epub.EpubHtml(title=disp_title, file_name=f"art_{i}.xhtml", lang=LANG)
         head = (f"<h1>{a['title']}</h1>"
                 f"<p style='color:#666'>{a['domain']} &middot; {a.get('published','')}"
-                f" &middot; {full_min} min &middot; <a href='{a['url']}'>source</a></p><hr/>")
+                f" &middot; {T['min'].format(full_min)} &middot; <a href='{a['url']}'>{T['source']}</a></p><hr/>")
         # "More in this edition" footer: real cross-navigation between articles AND it
         # pads every chapter past ~5000 characters. The Kobo shows a footnote-style
         # POPUP (instead of navigating) for in-book links whose target is under 5000
@@ -698,11 +746,11 @@ def build_epub(articles: list[dict]) -> None:
         others = "".join(
             f"<p style='margin:.4em 0'><a href='art_{j}.xhtml'>{_hh.escape(o['title'])}</a>"
             f"<br/><span style='color:#666'>{_hh.escape(o['domain'])} &middot; "
-            f"{reading_minutes(_text_words(o['html']))} min</span><br/>"
+            f"{T['min'].format(reading_minutes(_text_words(o['html'])))}</span><br/>"
             f"{_hh.escape(_fp_summary(o['html'], 2, 240))}</p>"
             for j, o in enumerate(articles) if j != i)
-        footer = (f"<hr/><h2>More in this edition</h2>{others}"
-                  f"<p style='color:#666'>{_hh.escape(PAPER_TITLE)} &middot; refreshed daily.</p>")
+        footer = (f"<hr/><h2>{T['more']}</h2>{others}"
+                  f"<p style='color:#666'>{_hh.escape(PAPER_TITLE)} &middot; {T['refreshed']}.</p>")
         content = f"{head}{body_html}{footer}"
         # HARD FLOOR: the Kobo pops up a footnote preview (instead of navigating) when a
         # link target is under ~5000 chars. The footer usually clears it, but very short
@@ -775,7 +823,7 @@ def update_calibre_book() -> int:
         log(f"add_format failed ({r.stderr.strip()[:120]}); recreating the book")
     # create the book fresh and record its id
     r = calibredb(["add", staged, "--with-library", "/books",
-                   "--title", BOOK_TITLE, "--authors", BOOK_AUTHOR, "--languages", "en"])
+                   "--title", BOOK_TITLE, "--authors", BOOK_AUTHOR, "--languages", LANG])
     out = (r.stdout or "") + (r.stderr or "")
     import re
     m = re.search(r"Added book ids?:\s*(\d+)", out)
@@ -848,6 +896,51 @@ def restart_calibre_web() -> None:
         log(f"calibre-web restart failed: {type(e).__name__}")
 
 
+def publish_edition() -> "Path | None":
+    """Copy the EPUB into publish_dir for readers without Kobo Sync (Tolino & co.).
+
+    Writes <publish_name>-YYYY-MM-DD.epub and an index.html that links the editions,
+    newest first. Serve publish_dir with any web server, open it in the Tolino's
+    browser once, bookmark it, and tap the top link each morning.
+    """
+    import html as _h
+    import re as _re
+    import shutil
+    from datetime import date, timedelta
+    if not CFG["publish_dir"]:
+        return None
+    out_dir = Path(CFG["publish_dir"]).expanduser()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    name = _re.sub(r"[^A-Za-z0-9_-]+", "-", CFG["publish_name"]).strip("-") or "edition"
+    target = out_dir / f"{name}-{edition_date():%Y-%m-%d}.epub"
+    shutil.copyfile(EPUB_OUT, target)
+    keep = int(CFG["publish_keep_days"])
+    cutoff = (date.today() - timedelta(days=keep)).isoformat()
+    editions = []
+    for p in out_dir.glob(f"{name}-*.epub"):
+        m = _re.fullmatch(rf"{_re.escape(name)}-(\d{{4}}-\d{{2}}-\d{{2}})\.epub", p.name)
+        if not m:
+            continue
+        if keep > 0 and m.group(1) < cutoff:
+            p.unlink(missing_ok=True)
+            log(f"published edition removed (>{keep}d): {p.name}")
+            continue
+        editions.append((m.group(1), p.name))
+    editions.sort(reverse=True)
+    rows = "".join(
+        f'<li><a href="{_h.escape(fn)}">{_h.escape(long_date(datetime.strptime(d, "%Y-%m-%d")).title())}</a></li>'
+        for d, fn in editions)
+    page = (f'<!doctype html><html lang="{LANG}"><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width, initial-scale=1">'
+            f"<title>{_h.escape(PAPER_TITLE)}</title><style>"
+            "body{font-family:serif;font-size:1.4em;margin:1em;color:#000;background:#fff}"
+            "h1{font-size:1.6em}li{margin:.8em 0}a{color:#000}"
+            f"</style></head><body><h1>{_h.escape(PAPER_TITLE)}</h1><ul>{rows}</ul></body></html>")
+    (out_dir / "index.html").write_text(page, encoding="utf-8")
+    log(f"published {target.name} -> {out_dir} ({len(editions)} edition(s) listed)")
+    return target
+
+
 def main(argv=None) -> int:
     global BASE, QUEUE, ARTICLES, EPUB_OUT, BOOK_ID_FILE, LOG, FONTS, MAST_FONT, SERIF_B, SERIF_R
     global COVER_OUT, EDITION_FILE
@@ -882,8 +975,14 @@ def main(argv=None) -> int:
     if dry:
         log(f"DRY BUILD DONE: {len(articles)} items -> {EPUB_OUT} (no Calibre, no state saved)")
         return 0
+    try:
+        publish_edition()
+    except OSError as e:
+        log(f"publish failed: {type(e).__name__}: {e}")
     if not CFG["calibre_enabled"]:
-        log(f"calibre_enabled is false: built {EPUB_OUT}, not touching Calibre")
+        QUEUE.write_text("")
+        log(f"calibre_enabled is false: built {EPUB_OUT}, not touching Calibre "
+            f"(+{added} new, {len(failed)} failed, {len(articles)} total)")
         return 0
     book_id = update_calibre_book()
     ensure_on_kobo_shelf(book_id)
